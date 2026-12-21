@@ -28,6 +28,9 @@ public class StreamerToolClient implements ClientModInitializer {
 	public static boolean enabled = true;
 	public static final MoneyTracker money = new MoneyTracker();
 	public static final BidManager bids = new BidManager();
+	public static final PaymentTracker pays = new PaymentTracker();
+	public static boolean chatDebug = false;
+	public static boolean payBids = true; // payments count as bids while an auction runs
 
 	private static KeyBinding toggleKey;
 	private int tickCounter = 0;
@@ -53,7 +56,19 @@ public class StreamerToolClient implements ClientModInitializer {
 		});
 
 		ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
-			if (enabled && !overlay) bids.onChat(message.getString());
+			if (!enabled || overlay) return;
+			String s = message.getString();
+			if (s.startsWith("[ST]")) return;
+			MinecraftClient mc = MinecraftClient.getInstance();
+			if (chatDebug && s.contains("$") && mc.player != null) {
+				mc.player.sendMessage(Text.literal("[ST] " + s), false);
+			}
+			PaymentTracker.Payment p = pays.onChat(s);
+			if (p != null && payBids && bids.active) bids.add(p.name(), p.amount());
+			bids.onChat(s);
+		});
+		ClientReceiveMessageEvents.CHAT.register((message, signed, sender, params, ts) -> {
+			if (enabled) bids.onChat(message.getString());
 		});
 
 		HudRenderCallback.EVENT.register(StreamerToolClient::renderHud);
@@ -73,6 +88,12 @@ public class StreamerToolClient implements ClientModInitializer {
 		long g = money.gained();
 		lines.add("§7Session: " + (g >= 0 ? "§a+" : "§c") + Money.format(g) + " §8(" + money.sessionTime() + ")");
 		lines.add("§7Rate: §f" + Money.format(money.perHour()) + "/hr");
+		lines.add("§7Earned from payments: §a" + Money.format(pays.total));
+		int shown = 0;
+		for (var e : pays.top(3)) {
+			lines.add("§8 • §f" + e.getKey() + " §7" + Money.format(e.getValue()));
+			shown++;
+		}
 
 		if (bids.active) {
 			lines.add("");
@@ -135,6 +156,37 @@ public class StreamerToolClient implements ClientModInitializer {
 						return say(c, "Couldn't read that amount. Try 1500000, 1.5m or 250k.");
 					}
 				}))))
+			.then(literal("pay")
+				.then(literal("reset").executes(c -> {
+					pays.reset();
+					return say(c, "Payment total reset.");
+				}))
+				.then(literal("undo").executes(c -> {
+					String err = pays.undo();
+					return say(c, err == null ? "Last payment removed." : err);
+				}))
+				.then(literal("bids").executes(c -> {
+					payBids = !payBids;
+					return say(c, "Payments count as bids during an auction: " + (payBids ? "ON" : "OFF"));
+				}))
+				.then(literal("add")
+					.then(argument("name", StringArgumentType.word())
+						.then(argument("amount", StringArgumentType.word()).executes(c -> {
+							try {
+								long amt = Money.parse(StringArgumentType.getString(c, "amount"));
+								String name = StringArgumentType.getString(c, "name");
+								pays.log.add(new PaymentTracker.Payment(name, amt));
+								pays.total += amt;
+								pays.byPlayer.merge(name, amt, Long::sum);
+								return say(c, "Payment added.");
+							} catch (NumberFormatException e) {
+								return say(c, "Couldn't read that amount.");
+							}
+						})))))
+			.then(literal("chatlog").executes(c -> {
+				chatDebug = !chatDebug;
+				return say(c, "Showing raw server lines that contain a $: " + (chatDebug ? "ON" : "OFF"));
+			}))
 			.then(literal("bid")
 				.then(literal("start")
 					.then(argument("seconds", IntegerArgumentType.integer(0, 86400))
@@ -175,6 +227,6 @@ public class StreamerToolClient implements ClientModInitializer {
 					bids.lastWinner = null;
 					return say(c, "Auction cleared.");
 				})))
-			.executes(c -> say(c, "/dst toggle | money <reset|auto|set amt> | bid <start secs startBid item|add name amt|undo|end|clear>")));
+			.executes(c -> say(c, "/dst toggle | money <reset|auto|set amt> | pay <reset|undo|add name amt|bids> | chatlog | bid <start secs startBid item|add name amt|undo|end|clear>")));
 	}
 }
